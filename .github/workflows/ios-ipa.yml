@@ -11,7 +11,7 @@ permissions:
   contents: write
 jobs:
   ipa:
-    runs-on: macos-15
+    runs-on: macos-15-intel   # [Claude 09/12/2569] macos-15 arm64 คิวเต็ม (job not acquired 2 รอบ) owner สั่งย้ายมา Intel
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
