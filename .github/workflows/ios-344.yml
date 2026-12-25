@@ -1,0 +1,68 @@
+name: Class4 iOS 2.10.43
+on:
+  push:
+    branches: [ios-2.10.43-344]
+    paths: ['.github/workflows/ios-344.yml']
+permissions:
+  contents: write
+jobs:
+  ipa:
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - name: Generate temporary recipient on this runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          ssl="$(brew --prefix openssl@3)/bin/openssl"
+          echo "SSL=$ssl" >> "$GITHUB_ENV"
+          "$ssl" req -new -x509 -newkey rsa:3072 -nodes -days 1 -subj "/CN=class4-ios-$GITHUB_RUN_ID" \
+            -keyout "$RUNNER_TEMP/recipient.key" -out "$RUNNER_TEMP/public.crt" 2>/dev/null
+          gh api --method PUT "repos/$GITHUB_REPOSITORY/contents/ios-build/recipient-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.crt" \
+            -f branch="$GITHUB_REF_NAME" -f message="Publish public recipient certificate for job $GITHUB_RUN_ID" \
+            -f content="$(base64 < "$RUNNER_TEMP/public.crt" | tr -d '\n')" --silent
+      - name: Receive encrypted build input and verify Xcode archive
+        run: |
+          set -euo pipefail
+          umask 077
+          url="https://play.class4-ro.net/ios-build-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/project.cms"
+          for i in {1..90}; do
+            if curl -fs --max-time 150 -o "$RUNNER_TEMP/project.cms" "$url?try=$i"; then
+              break
+            fi
+            sleep 10
+          done
+          "$SSL" cms -decrypt -binary -inform DER -in "$RUNNER_TEMP/project.cms" -recip "$RUNNER_TEMP/public.crt" \
+            -inkey "$RUNNER_TEMP/recipient.key" -out xcode.tar.gz
+          rm "$RUNNER_TEMP/recipient.key" "$RUNNER_TEMP/project.cms"
+          echo "1c1bae1fb3e4dd5830347712e7dbfcc9ae3512da4708fa9bfef45a5e5a84209b  xcode.tar.gz" | shasum -a 256 -c -
+          tar -xzf xcode.tar.gz
+          rm xcode.tar.gz
+      - name: Build unsigned iPhone and iPad package
+        run: |
+          set -euo pipefail
+          cd xcode-2.10.43
+          xcodebuild -version
+          xcodebuild -project Unity-iPhone.xcodeproj -scheme Unity-iPhone -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' \
+            -archivePath "$GITHUB_WORKSPACE/build/Class4RO.xcarchive" archive \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" \
+            > "$RUNNER_TEMP/xcodebuild.log" 2>&1 || { grep 'error:' "$RUNNER_TEMP/xcodebuild.log" | tail -10 | cut -c1-250; exit 1; }
+      - name: Verify and publish only unsigned IPA
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir Payload
+          cp -R build/Class4RO.xcarchive/Products/Applications/*.app Payload/
+          info=$(echo Payload/*.app/Info.plist)
+          test "$(plutil -extract CFBundleShortVersionString raw "$info")" = 2.10.43
+          test "$(plutil -extract CFBundleVersion raw "$info")" = 344
+          test "$(plutil -extract CFBundleIdentifier raw "$info")" = net.class4ro.motionlab
+          zip -qry Class4RO-2.10.43-unsigned.ipa Payload
+          shasum -a 256 Class4RO-2.10.43-unsigned.ipa
+          gh release create ios-2.10.43-344 Class4RO-2.10.43-unsigned.ipa --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --prerelease --title "iOS 2.10.43 (344) - unsigned IPA" \
+            --notes "ไฟล์ IPA สำหรับนำไปเซ็น ยังไม่ใช่รุ่นติดตั้งสำหรับผู้เล่น"
